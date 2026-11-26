@@ -91,6 +91,7 @@ void Pacer::renderOnMainThread()
     m_FrameQueueLock.lock();
 
     if (!m_RenderQueue.isEmpty()) {
+        dropStaleFrames(m_RenderQueue);
         AVFrame* frame = m_RenderQueue.dequeue();
         m_FrameQueueLock.unlock();
 
@@ -163,6 +164,7 @@ int Pacer::renderThread(void* context)
             break;
         }
 
+        me->dropStaleFrames(me->m_RenderQueue);
         AVFrame* frame = me->m_RenderQueue.dequeue();
         me->m_FrameQueueLock.unlock();
 
@@ -254,6 +256,8 @@ void Pacer::handleVsync(int timeUntilNextVsyncMillis)
             return;
         }
     }
+
+    dropStaleFrames(m_PacingQueue);
 
     // Place the first frame on the render queue
     enqueueFrameForRenderingAndUnlock(m_PacingQueue.dequeue());
@@ -391,6 +395,70 @@ void Pacer::renderFrame(AVFrame* frame)
     m_FrameQueueLock.unlock();
 }
 
+void Pacer::updateNetworkLatencyBudget()
+{
+    // Called on the decoder thread with m_FrameQueueLock held. ENet already
+    // measures RTT on the actual control connection, including through a VPN.
+    const uint64_t now = LiGetMicroseconds();
+    if (now < m_NextNetworkSampleUs) {
+        return;
+    }
+    m_NextNetworkSampleUs = now + 1000000;
+
+    uint32_t rtt, variance;
+    if (!LiGetEstimatedRttInfo(&rtt, &variance) || rtt == 0) {
+        // No valid measurement: fall back to the original queue policy.
+        m_QueueBudgetUs = 0;
+        m_SmoothedRttMs = m_SmoothedRttVarianceMs = 0;
+        return;
+    }
+
+    // Bound anomalous readings and smooth changes instead of reacting to
+    // every RTT fluctuation. Variance is ENet's RTT variation estimate,
+    // not a direct measurement of video packet arrival jitter.
+    rtt = SDL_min(rtt, 2000u);
+    variance = SDL_min(variance, 1000u);
+    if (m_SmoothedRttMs == 0) {
+        m_SmoothedRttMs = rtt;
+        m_SmoothedRttVarianceMs = variance;
+    }
+    else {
+        m_SmoothedRttMs = (3 * m_SmoothedRttMs + rtt + 2) / 4;
+        m_SmoothedRttVarianceMs = (3 * m_SmoothedRttVarianceMs + variance + 2) / 4;
+    }
+
+    const int fps = SDL_max(1, m_MaxVideoFps);
+    const int frameMs = 1000 / fps + (1000 % fps != 0);
+    // Heuristic: shorten local queuing as transit time grows, allowing up
+    // to one extra frame interval for RTT variation, and at most 3 total.
+    const int desiredBudgetMs = 50 - (int)(m_SmoothedRttMs + 1) / 2 +
+        SDL_min((int)m_SmoothedRttVarianceMs, frameMs);
+    const int budgetMs = SDL_max(frameMs, SDL_min(desiredBudgetMs, 3 * frameMs));
+    const uint64_t budgetUs = (uint64_t)budgetMs * 1000;
+    if (budgetUs != m_QueueBudgetUs) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Automatic frame queue budget: %d ms (RTT %u ms, variation %u ms)",
+                    budgetMs, m_SmoothedRttMs, m_SmoothedRttVarianceMs);
+        m_QueueBudgetUs = budgetUs;
+    }
+}
+
+void Pacer::dropStaleFrames(QQueue<AVFrame*>& queue)
+{
+    // Called with m_FrameQueueLock held. Keep the newest frame even if it
+    // is late so that a network pause doesn't leave us with nothing to show.
+    if (m_QueueBudgetUs == 0) {
+        return;
+    }
+    const uint64_t now = LiGetMicroseconds();
+    while (queue.size() > 1 &&
+           now - (uint64_t)queue.head()->pkt_dts > m_QueueBudgetUs) {
+        AVFrame* frame = queue.dequeue();
+        m_VideoStats->pacerDroppedFrames++;
+        av_frame_free(&frame);
+    }
+}
+
 void Pacer::dropFrameForEnqueue(QQueue<AVFrame*>& queue)
 {
     SDL_assert(queue.size() <= MAX_QUEUED_FRAMES);
@@ -407,6 +475,7 @@ void Pacer::submitFrame(AVFrame* frame)
 
     // Queue the frame and possibly wake up the render thread
     m_FrameQueueLock.lock();
+    updateNetworkLatencyBudget();
     if (m_VsyncSource != nullptr) {
         dropFrameForEnqueue(m_PacingQueue);
         m_PacingQueue.enqueue(frame);

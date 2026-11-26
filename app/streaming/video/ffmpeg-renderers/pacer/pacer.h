@@ -56,6 +56,14 @@ private:
 
     void dropFrameForEnqueue(QQueue<AVFrame*>& queue);
 
+    void dropStaleFrames(QQueue<AVFrame*>& queue);
+
+    void updateNetworkLatencyBudget();
+
+    uint64_t m_NextNetworkSampleUs = 0;
+    uint32_t m_SmoothedRttMs = 0;
+    uint32_t m_SmoothedRttVarianceMs = 0;
+    uint64_t m_QueueBudgetUs = 0;
     QQueue<AVFrame*> m_RenderQueue;
     QQueue<AVFrame*> m_PacingQueue;
     QQueue<int> m_PacingQueueHistory;

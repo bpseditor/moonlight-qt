@@ -7,3 +7,12 @@ build/
 libs/
 config.tests/*/.qmake.stash
 config.tests/*/Makefile
+
+# Local Python caches, build outputs, and runtime logs
+__pycache__/
+*.py[cod]
+*.o
+*.a
+*.log
+/app/moonlight
+/app/Makefile*

@@ -120,3 +120,47 @@ for different architectures, which handle building deps and extra linking for yo
 3. Send Pull Requests
 
 Check out our [website](https://moonlight-stream.org) for project links and information.
+
+## Automatic frame queue latency tuning
+
+The FFmpeg renderer uses the active stream's ENet RTT and RTT variation
+measurements to adjust its frame queue age budget automatically. No launch
+flag or external ICMP ping is needed. Measurements are sampled once per second
+and smoothed to avoid abrupt reactions to individual fluctuations.
+
+Higher RTT shortens the local queue budget. RTT variation allows a small
+additional buffer, bounded to one frame interval; the final budget is between
+one and three frame intervals. This is a latency heuristic, not an optimal
+network profile or a strict end-to-end latency guarantee. ENet RTT variation
+is only a proxy for video arrival jitter.
+
+When fresher decoded frames are available, older frames exceeding the budget
+are discarded before rendering. The newest frame is always retained. With
+no valid RTT measurement, the original queue policy is used. The selected
+V-Sync, frame pacing, bitrate, resolution, FPS and codec settings are preserved:
+RTT alone cannot determine available bandwidth or an appropriate bitrate.
+Budget changes and smoothed RTT values are recorded in the application log.
+
+## Vega 8 launcher for XFCE/X11
+
+After building Moonlight, run:
+
+```sh
+python3 scripts/stream-vega8.py --host gaming-pc
+```
+
+Replace `gaming-pc` with your streaming host name or IP. The host must be
+supplied explicitly; no personal server address is bundled. The default app
+is `Desktop`. Use `--app` to select another app, or `--check` to print the
+launch settings without starting a stream or changing desktop settings.
+
+The launcher uses hardware decoding with Mesa's `radeonsi` VA-API driver,
+1080p60 H.264 at 10 Mbit/s, 1200-byte packets, and V-Sync disabled. It disables
+XFCE composition for the session and restores its prior state on exit.
+Use `--keep-compositor` to preserve it. Runtime logs are kept in the user's
+local cache directory and are not part of the repository. Performance
+statistics can be toggled with Ctrl+Alt+Shift+S during streaming.
+
+The optional `--mouse-smoothing` value is passed via
+`MOONLIGHT_MOUSE_SMOOTHING_MS`; it only affects client builds that include
+support for that environment variable.
